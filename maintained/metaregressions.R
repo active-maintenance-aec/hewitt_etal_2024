@@ -181,14 +181,8 @@ metaregression_inputs <- function(fits, dataset_name) {
 
 # Fitting ----------------------------------------------------------------------
 
-# nlminb started from metafor's default variance can stop on a flat stretch of
-# the likelihood just above zero, and where it stops depends on the platform's
-# arithmetic: study fixed effects on the dichotomized 2020 downballot data gave a
-# between-advertisement tau of 0.68 on macOS and 0.03 on Linux, with the
-# log-likelihood 0.44 lower at the Linux value. Each model is therefore also fit
-# from a start at the scale of the data, and that fit replaces the default-start
-# fit only if its log-likelihood is higher by more than 0.001, which leaves every
-# fit that already converged as it was.
+# One rma.mv fit, with the sparse fallback. Which start it uses is chosen by the
+# caller (see run_metaregression), not here.
 rma_fit <- function(df, V, mods, random, sigma2_init = NULL) {
   control <- list(rel.tol = 1e-8)
   if (!is.null(sigma2_init)) control$sigma2.init <- sigma2_init
@@ -200,16 +194,6 @@ rma_fit <- function(df, V, mods, random, sigma2_init = NULL) {
              test = "t", control = control)
     }
   )
-}
-
-rma_fit_best <- function(df, V, mods, random) {
-  default_fit <- rma_fit(df, V, mods, random)
-  scaled_fit <- tryCatch(rma_fit(df, V, mods, random, var(df$estimate)),
-                         error = function(cond) NULL)
-  if (!is.null(scaled_fit) && logLik(scaled_fit) > logLik(default_fit) + 1e-3) {
-    return(scaled_fit)
-  }
-  default_fit
 }
 
 # Returns the coefficients of one meta-regression plus the variance quantities
@@ -234,7 +218,40 @@ run_metaregression <- function(df, V, formula, fixef, ranef, comparison_formula,
   random <- if (is.na(ranef)) ~ 1 | content_id else
     c(~ 1 | content_id, as.formula(ranef))
 
-  m <- rma_fit_best(df, V, mods, random)
+  # Models to fit: the meta-regression itself, plus the null and comparison
+  # models its R-squared statistics need.
+  specs <- list(main = list(mods = mods, random = random))
+  if (is.na(ranef) && !(as.formula(formula) == (~1) & is.na(fixef))) {
+    specs$null <- list(mods = ~1, random = ~ 1 | content_id)
+  }
+  if (is.na(ranef) && !is.na(comparison_formula)) {
+    specs$comparison <- list(
+      mods = as.formula(if (is.na(fixef)) comparison_formula else
+        paste(fixef, "+", str_replace(comparison_formula, "~", ""))),
+      random = random)
+  }
+
+  # Restart rule. nlminb started from metafor's default variance can stop on a
+  # flat stretch of the likelihood just above zero, and where it stops depends on
+  # the platform's arithmetic: study fixed effects on the dichotomized 2020
+  # downballot data gave a between-advertisement tau of 0.0317 (log-likelihood
+  # -297.30) on Linux against 0.676 (-296.858) on macOS, a single optimum. Each
+  # model is therefore also fit from sigma2.init = var(estimate), and that refit
+  # replaces the default-start fit only if its log-likelihood is higher by more
+  # than 0.001. A threshold of 1e-6 let trivial improvements swap fits and moved
+  # macOS values by about 1e-5; 0.001 leaves every fit that converged as it was.
+  fitted <- specs |>
+    map(\(s) {
+      default_fit <- rma_fit(df, V, s$mods, s$random)
+      restart_fit <- tryCatch(rma_fit(df, V, s$mods, s$random, var(df$estimate)),
+                              error = \(cond) NULL)
+      if (!is.null(restart_fit) && logLik(restart_fit) > logLik(default_fit) + 0.001) {
+        restart_fit
+      } else {
+        default_fit
+      }
+    })
+  m <- fitted$main
 
   out_terms <- m |>
     tidy(conf.int = TRUE) |>
@@ -260,15 +277,13 @@ run_metaregression <- function(df, V, formula, fixef, ranef, comparison_formula,
     }
 
     if (!(as.formula(formula) == (~1) & is.na(fixef))) {
-      m0 <- rma_fit_best(df, V, ~1, ~ 1 | content_id)
+      m0 <- fitted$null
       extra <- extra |> add_row(term = "r2", estimate = 1 - m$sigma2 / m0$sigma2,
                                 variance_term = TRUE)
     }
 
     if (!is.na(comparison_formula)) {
-      comparison_mods <- as.formula(if (is.na(fixef)) comparison_formula else
-        paste(fixef, "+", str_replace(comparison_formula, "~", "")))
-      m0_comparison <- rma_fit_best(df, V, comparison_mods, random)
+      m0_comparison <- fitted$comparison
       extra <- extra |>
         add_row(term = "r2_comparison",
                 estimate = 1 - m$sigma2 / m0_comparison$sigma2, variance_term = TRUE)
