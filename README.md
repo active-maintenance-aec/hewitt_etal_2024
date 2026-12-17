@@ -462,14 +462,14 @@ deposit’s, run once and shipped with the archive.
 
 ## R environment
 
-| Component | Version |
-|-----------|---------|
-| R         | 4.6.2   |
-| tidyverse | 2.0.0   |
-| estimatr  | 2.0.1   |
-| metafor   | 5.2.1   |
-| ggplot2   | 4.0.3   |
-| broom     | 1.0.13  |
+| Component | Version    |
+|-----------|------------|
+| R         | 4.6.1      |
+| tidyverse | 2.0.0      |
+| estimatr  | 2.0.1.9000 |
+| metafor   | 5.0.1      |
+| ggplot2   | 4.0.3      |
+| broom     | 1.0.13     |
 
 Versions this reproduction was run against.
 
